@@ -32,6 +32,24 @@ Use a custom save file:
 PYTHONPATH=src python3 -m shadowrun_ai_dm --save saves/my-run.json
 ```
 
+Use a local Ollama model as the narrator:
+
+```bash
+PYTHONPATH=src python3 -m shadowrun_ai_dm --new --dm ollama
+```
+
+Use a different local model:
+
+```bash
+PYTHONPATH=src python3 -m shadowrun_ai_dm --new --dm ollama --model llama3.1:8b
+```
+
+Lower the AI narrator's creativity if it starts inventing too much:
+
+```bash
+PYTHONPATH=src python3 -m shadowrun_ai_dm --new --dm ollama --temperature 0.3
+```
+
 ## Run Tests
 
 ```bash
@@ -56,6 +74,7 @@ sneak
 talk
 shoot
 roll Agility Pistols
+do check the clinic door for a maglock
 save
 quit
 ```

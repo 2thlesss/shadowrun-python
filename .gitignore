@@ -8,3 +8,6 @@ venv/
 env/
 .env
 saves/*.json
+references/*.pdf
+references/*.PDF
+references/extracted/

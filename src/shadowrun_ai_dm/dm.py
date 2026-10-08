@@ -26,7 +26,7 @@ class OfflineDungeonMaster:
             f"Visible opposition: {npc_text}."
         )
 
-    def narrate_simple_test(self, outcome: TestOutcome) -> str:
+    def narrate_simple_test(self, outcome: TestOutcome, state: GameState | None = None) -> str:
         roll = outcome.result
         base = (
             f"{outcome.label}: {outcome.pool} dice -> {roll.hits} hits "
@@ -43,7 +43,12 @@ class OfflineDungeonMaster:
             return f"{base}\nYou miss the mark, and the failure makes noise."
         return f"{base}\nNot enough. The situation tightens around you."
 
-    def narrate_opposed_test(self, outcome: OpposedOutcome, defender_name: str) -> str:
+    def narrate_opposed_test(
+        self,
+        outcome: OpposedOutcome,
+        defender_name: str,
+        state: GameState | None = None,
+    ) -> str:
         actor = outcome.result.actor
         defender = outcome.result.defender
         base = (

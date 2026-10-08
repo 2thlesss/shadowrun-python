@@ -2,24 +2,71 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+from typing import Protocol
 
 from .data import build_default_state
 from .dice import roll_d6_pool
 from .dm import OfflineDungeonMaster
 from .models import GameState
+from .ollama import OllamaConfig, OllamaDungeonMaster
 from .rules import opposed_test, simple_test
 from .state import load_game, save_game
 
 DEFAULT_SAVE = Path("saves/session.json")
+DEFAULT_OLLAMA_MODEL = "hf.co/bartowski/mistralai_Mistral-Small-3.2-24B-Instruct-2506-GGUF:Q5_K_M"
+
+
+class DungeonMaster(Protocol):
+    def intro(self, state: GameState) -> str:
+        ...
+
+    def describe_scene(self, state: GameState) -> str:
+        ...
+
+    def narrate_simple_test(self, outcome, state: GameState | None = None) -> str:
+        ...
+
+    def narrate_opposed_test(
+        self,
+        outcome,
+        defender_name: str,
+        state: GameState | None = None,
+    ) -> str:
+        ...
+
+    def narrate_unknown_command(self) -> str:
+        ...
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run the Shadowrun AI DM starter.")
     parser.add_argument("--save", type=Path, default=DEFAULT_SAVE, help="Path to the save file.")
     parser.add_argument("--new", action="store_true", help="Start a new session.")
+    parser.add_argument(
+        "--dm",
+        choices=("offline", "ollama"),
+        default="offline",
+        help="Narrator backend to use.",
+    )
+    parser.add_argument(
+        "--model",
+        default=DEFAULT_OLLAMA_MODEL,
+        help="Ollama model name to use with --dm ollama.",
+    )
+    parser.add_argument(
+        "--ollama-url",
+        default="http://localhost:11434/v1",
+        help="OpenAI-compatible Ollama base URL.",
+    )
+    parser.add_argument(
+        "--temperature",
+        type=float,
+        default=0.55,
+        help="Ollama narration creativity, used with --dm ollama.",
+    )
     args = parser.parse_args()
 
-    dm = OfflineDungeonMaster()
+    dm = build_dm(args.dm, args.model, args.ollama_url, args.temperature)
     state = load_or_create_state(args.save, args.new)
 
     print("\nShadowrun AI DM Starter")
@@ -47,6 +94,19 @@ def main() -> int:
         print(f"\n{response}\n")
 
 
+def build_dm(
+    dm_name: str,
+    model: str,
+    ollama_url: str,
+    temperature: float = 0.55,
+) -> DungeonMaster:
+    if dm_name == "ollama":
+        return OllamaDungeonMaster(
+            OllamaConfig(model=model, base_url=ollama_url, temperature=temperature)
+        )
+    return OfflineDungeonMaster()
+
+
 def load_or_create_state(save_path: Path, force_new: bool) -> GameState:
     if save_path.exists() and not force_new:
         return load_game(save_path)
@@ -55,7 +115,7 @@ def load_or_create_state(save_path: Path, force_new: bool) -> GameState:
 
 def handle_command(
     state: GameState,
-    dm: OfflineDungeonMaster,
+    dm: DungeonMaster,
     command: str,
     save_path: Path,
 ) -> str:
@@ -81,6 +141,8 @@ def handle_command(
         return handle_simple_action(state, dm, lowered, command, save_path)
     if lowered == "shoot":
         return handle_shoot(state, dm, command, save_path)
+    if lowered.startswith("do "):
+        return handle_freeform_action(state, dm, command[3:].strip(), command, save_path)
 
     return dm.narrate_unknown_command()
 
@@ -110,7 +172,7 @@ def handle_manual_roll(state: GameState, command: str, save_path: Path) -> str:
 
 def handle_simple_action(
     state: GameState,
-    dm: OfflineDungeonMaster,
+    dm: DungeonMaster,
     action: str,
     command: str,
     save_path: Path,
@@ -132,12 +194,12 @@ def handle_simple_action(
     state.add_log("player", command)
     state.add_log("roll", f"{label}: {outcome.result.hits} hits")
     save_game(state, save_path)
-    return append_clock_warning(state, dm.narrate_simple_test(outcome))
+    return append_clock_warning(state, dm.narrate_simple_test(outcome, state))
 
 
 def handle_shoot(
     state: GameState,
-    dm: OfflineDungeonMaster,
+    dm: DungeonMaster,
     command: str,
     save_path: Path,
 ) -> str:
@@ -156,7 +218,7 @@ def handle_shoot(
         "Dodge",
     )
 
-    narration = dm.narrate_opposed_test(outcome, target.name)
+    narration = dm.narrate_opposed_test(outcome, target.name, state)
     if outcome.success:
         damage = max(1, 3 + outcome.net_hits)
         target.apply_damage(damage, "physical")
@@ -173,6 +235,28 @@ def handle_shoot(
     state.add_log("roll", f"Shoot: {outcome.result.actor.hits} vs {outcome.result.defender.hits}")
     save_game(state, save_path)
     return append_clock_warning(state, narration)
+
+
+def handle_freeform_action(
+    state: GameState,
+    dm: DungeonMaster,
+    action: str,
+    command: str,
+    save_path: Path,
+) -> str:
+    if not action:
+        return "Use: do something specific. Example: do check the clinic door for a maglock."
+
+    state.add_log("player", command)
+    save_game(state, save_path)
+
+    narrator = getattr(dm, "narrate_freeform_action", None)
+    if narrator is None:
+        return (
+            "The offline narrator only knows structured commands for now. Try 'perceive', "
+            "'sneak', 'talk', 'shoot', or 'roll Attribute Skill'."
+        )
+    return narrator(state, action)
 
 
 def tick_clock(state: GameState, clock_name: str) -> None:
@@ -199,6 +283,7 @@ def help_text() -> str:
         "  talk                  Roll Charisma + Negotiation.\n"
         "  shoot                 Roll Agility + Pistols against the lookout.\n"
         "  roll Attribute Skill  Make a manual dice-pool roll.\n"
+        "  do <action>           Try a freeform action with the AI narrator.\n"
         "  rest                  Clear one stun damage.\n"
         "  save                  Save the session.\n"
         "  quit                  Save and exit."
