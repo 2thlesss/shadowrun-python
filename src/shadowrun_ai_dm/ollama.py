@@ -100,8 +100,10 @@ class OllamaDungeonMaster(OfflineDungeonMaster):
         payload = {
             "model": self.config.model,
             "messages": [
-                {"role": "system", "content": AI_DM_SYSTEM_PROMPT},
-                {"role": "system", "content": AI_DM_NARRATION_PROMPT},
+                {
+                    "role": "system",
+                    "content": f"{AI_DM_SYSTEM_PROMPT}\n\n{AI_DM_NARRATION_PROMPT}",
+                },
                 {"role": "user", "content": prompt},
             ],
             "temperature": self.config.temperature,
