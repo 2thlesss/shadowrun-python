@@ -20,6 +20,8 @@ class StateTests(unittest.TestCase):
         self.assertEqual(loaded.session_id, state.session_id)
         self.assertEqual(loaded.player.name, "Kestrel")
         self.assertEqual(loaded.player.stun_damage, 2)
+        self.assertEqual(loaded.player.armor.name, "Armor Jacket")
+        self.assertEqual(loaded.player.active_weapon().name, "Ares Predator IV")
         self.assertEqual(loaded.log[0].text, "round trip")
 
 

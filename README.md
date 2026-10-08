@@ -69,6 +69,10 @@ Inside the game, try:
 ```text
 look
 sheet
+initiative
+init
+continue
+cont
 perceive
 sneak
 talk
@@ -79,11 +83,13 @@ save
 quit
 ```
 
+Common shorthand works too: `l`, `sh`, `init`, `cont`, `c`, `perc`, `sn`, `tk`, `atk`, `r`, `sv`, and `q`.
+
 ## Next Build Steps
 
 1. Replace or augment `OfflineDungeonMaster` with a real AI provider.
 2. Add structured AI responses, such as narration plus requested rolls plus state updates.
-3. Expand the rules engine in small, tested chunks: initiative, combat turns, damage tracks, Edge, magic, Matrix, and vehicles.
+3. Expand the rules engine in small, tested chunks. Basic initiative, ranged attack, armor, soak, and damage are now started.
 4. Move the CLI loop behind a FastAPI backend and build a browser UI.
 
 This project intentionally avoids copying official rulebook text. It implements original code and summaries for game mechanics.

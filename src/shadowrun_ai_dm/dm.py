@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from .combat import CombatTurn, RangedAttackResult
 from .models import GameState
 from .rules import OpposedOutcome, TestOutcome
 
@@ -65,6 +66,55 @@ class OfflineDungeonMaster:
         if actor.glitch:
             return f"{base}\nYou fail, and the attempt leaves you exposed."
         return f"{base}\n{defender_name} keeps the advantage."
+
+    def narrate_ranged_attack(
+        self,
+        outcome: RangedAttackResult,
+        state: GameState | None = None,
+    ) -> str:
+        attack = outcome.attack_roll
+        defense = outcome.defense_roll
+        base = (
+            f"{outcome.attacker_name} fires {outcome.weapon.name}: "
+            f"{outcome.attack_pool} dice -> {attack.hits} hits "
+            f"({attack.status_text}; rolls: {attack.roll_text}). "
+            f"{outcome.defender_name} defends with {outcome.defense_pool} dice -> "
+            f"{defense.hits} hits ({defense.status_text}; rolls: {defense.roll_text})."
+        )
+
+        if not outcome.hit:
+            return f"{base}\nThe shot misses."
+
+        soak = outcome.soak_roll
+        assert soak is not None
+        damage_word = "Physical" if outcome.final_damage_track == "physical" else "Stun"
+        return (
+            f"{base}\n"
+            f"Net hits: {outcome.net_hits}. Modified DV: {outcome.modified_damage_value}. "
+            f"Armor: {outcome.armor_rating}, modified to {outcome.modified_armor_rating} "
+            f"by AP {outcome.weapon.armor_penetration}.\n"
+            f"{outcome.defender_name} soaks with {outcome.soak_pool} dice -> {soak.hits} hits "
+            f"({soak.status_text}; rolls: {soak.roll_text}). "
+            f"{outcome.defender_name} takes {outcome.damage_boxes} {damage_word} damage."
+        )
+
+    def narrate_initiative(self, turn: CombatTurn) -> str:
+        if not turn.initiative_rolls:
+            return "No one is able to act this combat turn."
+
+        roll_lines = [
+            (
+                f"{roll.character_name}: Initiative {roll.initiative_attribute} + "
+                f"{roll.roll.hits} hit(s) {roll.wound_modifier:+d} wound modifier = "
+                f"{roll.score}"
+            )
+            for roll in turn.initiative_rolls
+        ]
+        pass_lines = [
+            f"Pass {combat_pass.number}: {', '.join(combat_pass.acting_character_names)}"
+            for combat_pass in turn.passes
+        ]
+        return "Initiative rolled.\n" + "\n".join(roll_lines + pass_lines)
 
     def narrate_unknown_command(self) -> str:
         return "I do not know that move yet. Type 'help' to see the current command list."

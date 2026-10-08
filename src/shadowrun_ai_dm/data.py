@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+from .gear import ARES_PREDATOR_IV, ARMOR_CLOTHING, ARMOR_JACKET, COLT_AMERICA_L36
 from .models import Character, GameState
 
 
@@ -26,6 +27,8 @@ def build_default_state() -> GameState:
             "Negotiation": 1,
             "Dodge": 3,
         },
+        armor=ARMOR_JACKET,
+        weapons=[ARES_PREDATOR_IV],
         edge=2,
         notes=["Prebuilt runner for the first prototype."],
     )
@@ -49,6 +52,8 @@ def build_default_state() -> GameState:
             "Dodge": 2,
             "Negotiation": 1,
         },
+        armor=ARMOR_CLOTHING,
+        weapons=[COLT_AMERICA_L36],
         edge=1,
         notes=["Nervous, loyal to the local gang, not eager to die."],
     )

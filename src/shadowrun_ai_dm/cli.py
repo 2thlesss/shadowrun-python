@@ -4,16 +4,41 @@ import argparse
 from pathlib import Path
 from typing import Protocol
 
+from .combat import resolve_ranged_attack, start_combat_turn
 from .data import build_default_state
 from .dice import roll_d6_pool
 from .dm import OfflineDungeonMaster
 from .models import GameState
 from .ollama import OllamaConfig, OllamaDungeonMaster
-from .rules import opposed_test, simple_test
+from .rules import simple_test
 from .state import load_game, save_game
 
 DEFAULT_SAVE = Path("saves/session.json")
 DEFAULT_OLLAMA_MODEL = "hf.co/bartowski/mistralai_Mistral-Small-3.2-24B-Instruct-2506-GGUF:Q5_K_M"
+COMMAND_ALIASES = {
+    "?": "help",
+    "h": "help",
+    "l": "look",
+    "sh": "sheet",
+    "char": "sheet",
+    "i": "initiative",
+    "init": "initiative",
+    "p": "perceive",
+    "perc": "perceive",
+    "sn": "sneak",
+    "t": "talk",
+    "tk": "talk",
+    "atk": "shoot",
+    "fire": "shoot",
+    "r": "rest",
+    "sv": "save",
+    "q": "quit",
+    "x": "quit",
+    "cont": "continue",
+    "c": "continue",
+    "wait": "continue",
+    "advance": "continue",
+}
 
 
 class DungeonMaster(Protocol):
@@ -32,6 +57,12 @@ class DungeonMaster(Protocol):
         defender_name: str,
         state: GameState | None = None,
     ) -> str:
+        ...
+
+    def narrate_ranged_attack(self, outcome, state: GameState | None = None) -> str:
+        ...
+
+    def narrate_initiative(self, turn) -> str:
         ...
 
     def narrate_unknown_command(self) -> str:
@@ -85,7 +116,7 @@ def main() -> int:
         if not command:
             continue
 
-        if command.lower() in {"quit", "exit"}:
+        if normalize_command(command).lower() in {"quit", "exit"}:
             save_game(state, args.save)
             print("Saved. See you in the shadows.")
             return 0
@@ -119,7 +150,8 @@ def handle_command(
     command: str,
     save_path: Path,
 ) -> str:
-    lowered = command.lower()
+    normalized = normalize_command(command)
+    lowered = normalized.lower()
 
     if lowered == "help":
         return help_text()
@@ -127,6 +159,10 @@ def handle_command(
         return dm.describe_scene(state)
     if lowered == "sheet":
         return character_sheet(state)
+    if lowered == "initiative":
+        return handle_initiative(state, dm, command, save_path)
+    if lowered == "continue":
+        return handle_continue(state, dm, normalized, save_path)
     if lowered == "save":
         save_game(state, save_path)
         return f"Saved to {save_path}."
@@ -136,15 +172,25 @@ def handle_command(
         save_game(state, save_path)
         return "You take a breath, check your gear, and clear one box of stun damage."
     if lowered.startswith("roll "):
-        return handle_manual_roll(state, command, save_path)
+        return handle_manual_roll(state, normalized, save_path)
     if lowered in {"perceive", "sneak", "talk"}:
-        return handle_simple_action(state, dm, lowered, command, save_path)
+        return handle_simple_action(state, dm, lowered, normalized, save_path)
     if lowered == "shoot":
-        return handle_shoot(state, dm, command, save_path)
+        return handle_shoot(state, dm, normalized, save_path)
     if lowered.startswith("do "):
-        return handle_freeform_action(state, dm, command[3:].strip(), command, save_path)
+        return handle_freeform_action(state, dm, normalized[3:].strip(), normalized, save_path)
 
     return dm.narrate_unknown_command()
+
+
+def normalize_command(command: str) -> str:
+    stripped = command.strip()
+    if not stripped:
+        return stripped
+
+    first, separator, remainder = stripped.partition(" ")
+    expanded = COMMAND_ALIASES.get(first.lower(), first)
+    return f"{expanded}{separator}{remainder}".strip()
 
 
 def handle_manual_roll(state: GameState, command: str, save_path: Path) -> str:
@@ -208,31 +254,73 @@ def handle_shoot(
         return "There is no active target in the scene."
 
     target = targets[0]
-    outcome = opposed_test(
-        state.player,
-        target,
-        "Fire on the lookout",
-        "Agility",
-        "Pistols",
-        "Reaction",
-        "Dodge",
-    )
-
-    narration = dm.narrate_opposed_test(outcome, target.name, state)
-    if outcome.success:
-        damage = max(1, 3 + outcome.net_hits)
-        target.apply_damage(damage, "physical")
-        narration += f"\n{target.name} takes {damage} physical damage."
-        if target.is_down:
-            narration += f"\n{target.name} drops out of the fight."
-    else:
-        state.player.apply_damage(1, "stun")
-        narration += "\nThe pressure costs you one box of stun damage."
+    outcome = resolve_ranged_attack(state.player, target)
+    narration = dm.narrate_ranged_attack(outcome, state)
+    if target.is_down:
+        narration += f"\n{target.name} drops out of the fight."
 
     tick_clock(state, "buyer_arrives")
     state.turn_number += 1
     state.add_log("player", command)
-    state.add_log("roll", f"Shoot: {outcome.result.actor.hits} vs {outcome.result.defender.hits}")
+    state.add_log(
+        "roll",
+        f"Shoot: {outcome.attack_roll.hits} vs {outcome.defense_roll.hits}, "
+        f"{outcome.damage_boxes} {outcome.final_damage_track}",
+    )
+    save_game(state, save_path)
+    return append_clock_warning(state, narration)
+
+
+def handle_initiative(
+    state: GameState,
+    dm: DungeonMaster,
+    command: str,
+    save_path: Path,
+) -> str:
+    turn = start_combat_turn([state.player, *state.living_npcs()])
+    state.add_log("player", command)
+    state.add_log(
+        "initiative",
+        ", ".join(f"{roll.character_name} {roll.score}" for roll in turn.initiative_rolls),
+    )
+    save_game(state, save_path)
+    return dm.narrate_initiative(turn)
+
+
+def handle_continue(
+    state: GameState,
+    dm: DungeonMaster,
+    command: str,
+    save_path: Path,
+) -> str:
+    if state.player.is_down:
+        return "Kestrel is down. The scene cannot advance until she gets help."
+
+    actors = state.living_npcs()
+    if not actors:
+        return "No active opposition is left in the scene."
+
+    actor = actors[0]
+    try:
+        outcome = resolve_ranged_attack(actor, state.player)
+    except ValueError:
+        state.add_log("player", command)
+        state.add_log("npc", f"{actor.name} has no usable ranged weapon")
+        save_game(state, save_path)
+        return f"{actor.name} has no usable ranged weapon and hesitates."
+
+    narration = dm.narrate_ranged_attack(outcome, state)
+    if state.player.is_down:
+        narration += "\nKestrel drops out of the fight."
+
+    tick_clock(state, "buyer_arrives")
+    state.turn_number += 1
+    state.add_log("player", command)
+    state.add_log(
+        "roll",
+        f"{actor.name} attack: {outcome.attack_roll.hits} vs {outcome.defense_roll.hits}, "
+        f"{outcome.damage_boxes} {outcome.final_damage_track}",
+    )
     save_game(state, save_path)
     return append_clock_warning(state, narration)
 
@@ -276,17 +364,20 @@ def append_clock_warning(state: GameState, narration: str) -> str:
 def help_text() -> str:
     return (
         "Commands:\n"
-        "  look                  Describe the current scene.\n"
-        "  sheet                 Show your runner.\n"
-        "  perceive              Roll Intuition + Perception.\n"
-        "  sneak                 Roll Agility + Infiltration.\n"
-        "  talk                  Roll Charisma + Negotiation.\n"
-        "  shoot                 Roll Agility + Pistols against the lookout.\n"
+        "  help (?)              Show this list.\n"
+        "  look (l)              Describe the current scene.\n"
+        "  sheet (sh)            Show your runner.\n"
+        "  initiative (init)     Roll initiative for the current scene.\n"
+        "  continue (cont/c)     Let the opposition act and advance the scene.\n"
+        "  perceive (perc)       Roll Intuition + Perception.\n"
+        "  sneak (sn)            Roll Agility + Infiltration.\n"
+        "  talk (tk)             Roll Charisma + Negotiation.\n"
+        "  shoot (atk/fire)      Roll Agility + Pistols against the lookout.\n"
         "  roll Attribute Skill  Make a manual dice-pool roll.\n"
         "  do <action>           Try a freeform action with the AI narrator.\n"
-        "  rest                  Clear one stun damage.\n"
-        "  save                  Save the session.\n"
-        "  quit                  Save and exit."
+        "  rest (r)              Clear one stun damage.\n"
+        "  save (sv)             Save the session.\n"
+        "  quit (q)              Save and exit."
     )
 
 
@@ -296,10 +387,15 @@ def character_sheet(state: GameState) -> str:
         f"{name} {value}" for name, value in sorted(character.attributes.items())
     )
     skills = ", ".join(f"{name} {value}" for name, value in sorted(character.skills.items()))
+    armor = character.armor.name if character.armor else "None"
+    weapon = character.active_weapon()
+    weapon_text = f"{weapon.name} ({weapon.damage_code})" if weapon else "None"
     return (
         f"{character.name}, {character.role}\n"
         f"Attributes: {attributes}\n"
         f"Skills: {skills}\n"
+        f"Armor: {armor}\n"
+        f"Active weapon: {weapon_text}\n"
         f"Damage: physical {character.physical_damage}/{character.physical_track}, "
         f"stun {character.stun_damage}/{character.stun_track}\n"
         f"Edge: {character.edge}"

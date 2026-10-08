@@ -7,6 +7,7 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from .combat import CombatTurn, RangedAttackResult
 from .dm import OfflineDungeonMaster
 from .models import Character, GameState
 from .prompts import AI_DM_NARRATION_PROMPT, AI_DM_SYSTEM_PROMPT
@@ -72,6 +73,28 @@ class OllamaDungeonMaster(OfflineDungeonMaster):
             "Preserve the outcome exactly. Add atmosphere, combat texture, and a clear next choice."
         )
         return f"{mechanical_text}\n\n{self._complete_or_fallback(prompt, '')}".rstrip()
+
+    def narrate_ranged_attack(
+        self,
+        outcome: RangedAttackResult,
+        state: GameState | None = None,
+    ) -> str:
+        mechanical_text = self._fallback.narrate_ranged_attack(outcome, state)
+        state_text = f"\n\nCurrent state:\n{state_summary(state)}" if state else ""
+        prompt = (
+            "Narrate this exact ranged combat result.\n\n"
+            f"Mechanical result:\n{mechanical_text}\n\n"
+            f"{state_text}\n\n"
+            "Preserve every mechanical result exactly. Do not add unlisted wounds, gear, NPCs, "
+            "reinforcements, return fire, counterattacks, or extra shots. The defender may react "
+            "to being attacked, but does not attack back unless a separate defender attack result "
+            "is provided. Treat the defender's defense roll as dodging, bracing, or armor taking "
+            "the hit, never as firing back. Focus on the immediate aftermath and the player's next choice."
+        )
+        return f"{mechanical_text}\n\n{self._complete_or_fallback(prompt, '')}".rstrip()
+
+    def narrate_initiative(self, turn: CombatTurn) -> str:
+        return self._fallback.narrate_initiative(turn)
 
     def narrate_freeform_action(self, state: GameState, action: str) -> str:
         prompt = (
@@ -153,11 +176,14 @@ def state_summary(state: GameState) -> str:
 
 
 def character_summary(character: Character) -> str:
+    armor = character.armor.name if character.armor else "no armor"
+    weapon = character.active_weapon().name if character.active_weapon() else "no weapon"
     return (
         f"{character.name}, {character.role}; "
         f"physical {character.physical_damage}/{character.physical_track}, "
         f"stun {character.stun_damage}/{character.stun_track}; "
-        f"wound modifier {character.wound_modifier}"
+        f"wound modifier {character.wound_modifier}; "
+        f"armor {armor}; active weapon {weapon}"
     )
 
 

@@ -5,6 +5,81 @@ from datetime import datetime, timezone
 from typing import Any, Literal
 
 DamageTrack = Literal["physical", "stun"]
+ArmorKind = Literal["ballistic", "impact"]
+
+
+@dataclass(frozen=True)
+class Weapon:
+    id: str
+    name: str
+    skill: str
+    damage_value: int
+    damage_track: DamageTrack
+    armor_penetration: int = 0
+    armor_kind: ArmorKind = "ballistic"
+    modes: tuple[str, ...] = ("SA",)
+    ammo_capacity: int | None = None
+
+    @property
+    def damage_code(self) -> str:
+        suffix = "P" if self.damage_track == "physical" else "S"
+        ap = "0" if self.armor_penetration == 0 else str(self.armor_penetration)
+        return f"{self.damage_value}{suffix}, AP {ap}"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "skill": self.skill,
+            "damage_value": self.damage_value,
+            "damage_track": self.damage_track,
+            "armor_penetration": self.armor_penetration,
+            "armor_kind": self.armor_kind,
+            "modes": list(self.modes),
+            "ammo_capacity": self.ammo_capacity,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "Weapon":
+        return cls(
+            id=data["id"],
+            name=data["name"],
+            skill=data["skill"],
+            damage_value=data["damage_value"],
+            damage_track=data["damage_track"],
+            armor_penetration=data.get("armor_penetration", 0),
+            armor_kind=data.get("armor_kind", "ballistic"),
+            modes=tuple(data.get("modes", ("SA",))),
+            ammo_capacity=data.get("ammo_capacity"),
+        )
+
+
+@dataclass(frozen=True)
+class Armor:
+    id: str
+    name: str
+    ballistic: int
+    impact: int
+
+    def rating_for(self, armor_kind: ArmorKind) -> int:
+        return self.ballistic if armor_kind == "ballistic" else self.impact
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "ballistic": self.ballistic,
+            "impact": self.impact,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "Armor":
+        return cls(
+            id=data["id"],
+            name=data["name"],
+            ballistic=data["ballistic"],
+            impact=data["impact"],
+        )
 
 
 @dataclass
@@ -15,10 +90,22 @@ class Character:
     skills: dict[str, int]
     physical_damage: int = 0
     stun_damage: int = 0
-    physical_track: int = 10
-    stun_track: int = 10
+    physical_track: int | None = None
+    stun_track: int | None = None
     edge: int = 1
+    initiative_passes: int = 1
+    armor: Armor | None = None
+    weapons: list[Weapon] = field(default_factory=list)
+    active_weapon_id: str | None = None
     notes: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if self.physical_track is None:
+            self.physical_track = 8 + ((self.attribute("Body") + 1) // 2)
+        if self.stun_track is None:
+            self.stun_track = 8 + ((self.attribute("Willpower") + 1) // 2)
+        if self.active_weapon_id is None and self.weapons:
+            self.active_weapon_id = self.weapons[0].id
 
     def attribute(self, name: str) -> int:
         return self.attributes.get(name.title(), 0)
@@ -35,6 +122,20 @@ class Character:
             0,
             self.attribute(attribute) + self.skill(skill) + self.wound_modifier + modifier,
         )
+
+    @property
+    def initiative_attribute(self) -> int:
+        return self.attribute("Reaction") + self.attribute("Intuition")
+
+    def active_weapon(self) -> Weapon | None:
+        if not self.weapons:
+            return None
+        if self.active_weapon_id is None:
+            return self.weapons[0]
+        for weapon in self.weapons:
+            if weapon.id == self.active_weapon_id:
+                return weapon
+        return self.weapons[0]
 
     def apply_damage(self, amount: int, track: DamageTrack = "physical") -> None:
         if amount < 0:
@@ -69,6 +170,10 @@ class Character:
             "physical_track": self.physical_track,
             "stun_track": self.stun_track,
             "edge": self.edge,
+            "initiative_passes": self.initiative_passes,
+            "armor": self.armor.to_dict() if self.armor else None,
+            "weapons": [weapon.to_dict() for weapon in self.weapons],
+            "active_weapon_id": self.active_weapon_id,
             "notes": self.notes,
         }
 
@@ -81,9 +186,13 @@ class Character:
             skills=dict(data["skills"]),
             physical_damage=data.get("physical_damage", 0),
             stun_damage=data.get("stun_damage", 0),
-            physical_track=data.get("physical_track", 10),
-            stun_track=data.get("stun_track", 10),
+            physical_track=data.get("physical_track"),
+            stun_track=data.get("stun_track"),
             edge=data.get("edge", 1),
+            initiative_passes=data.get("initiative_passes", 1),
+            armor=Armor.from_dict(data["armor"]) if data.get("armor") else None,
+            weapons=[Weapon.from_dict(weapon) for weapon in data.get("weapons", [])],
+            active_weapon_id=data.get("active_weapon_id"),
             notes=list(data.get("notes", [])),
         )
 
