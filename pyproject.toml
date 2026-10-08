@@ -1,0 +1,20 @@
+[project]
+name = "shadowrun-ai-dm"
+version = "0.1.0"
+description = "A Python starter for a Shadowrun-style AI dungeon master."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+shadowrun-ai-dm = "shadowrun_ai_dm.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]

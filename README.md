@@ -1,0 +1,70 @@
+# Shadowrun AI DM Starter
+
+A small Python foundation for a Shadowrun 4e-style game host with an AI dungeon master.
+
+This starter keeps the rules math in code and the narration in a DM layer. That makes the game easier to test and keeps the eventual AI focused on story, NPCs, and pacing instead of silently inventing dice results.
+
+## What is Included
+
+- Shadowrun-style d6 dice pools, hits, glitches, and critical glitches.
+- Simple character and game-state models.
+- JSON save/load support.
+- A playable command-line mission loop.
+- An offline narrator so the game runs before any AI API is connected.
+- A reusable AI DM prompt scaffold for the next step.
+- Unit tests for the dice and save/load behavior.
+
+## Run the Game
+
+```bash
+PYTHONPATH=src python3 -m shadowrun_ai_dm
+```
+
+Start a fresh session:
+
+```bash
+PYTHONPATH=src python3 -m shadowrun_ai_dm --new
+```
+
+Use a custom save file:
+
+```bash
+PYTHONPATH=src python3 -m shadowrun_ai_dm --save saves/my-run.json
+```
+
+## Run Tests
+
+```bash
+PYTHONPATH=src python3 -m unittest discover -s tests
+```
+
+Or:
+
+```bash
+make test
+```
+
+## First Commands
+
+Inside the game, try:
+
+```text
+look
+sheet
+perceive
+sneak
+talk
+shoot
+roll Agility Pistols
+save
+quit
+```
+
+## Next Build Steps
+
+1. Replace or augment `OfflineDungeonMaster` with a real AI provider.
+2. Add structured AI responses, such as narration plus requested rolls plus state updates.
+3. Expand the rules engine in small, tested chunks: initiative, combat turns, damage tracks, Edge, magic, Matrix, and vehicles.
+4. Move the CLI loop behind a FastAPI backend and build a browser UI.
+
+This project intentionally avoids copying official rulebook text. It implements original code and summaries for game mechanics.
