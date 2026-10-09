@@ -214,6 +214,101 @@ class LogEntry:
 
 
 @dataclass
+class InitiativeEntry:
+    actor_id: str
+    character_name: str
+    initiative_attribute: int
+    edge: int
+    reaction: int
+    wound_modifier: int
+    initiative_passes: int
+    rolls: tuple[int, ...]
+    hits: int
+    ones: int
+    glitch: bool
+    critical_glitch: bool
+    score: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "actor_id": self.actor_id,
+            "character_name": self.character_name,
+            "initiative_attribute": self.initiative_attribute,
+            "edge": self.edge,
+            "reaction": self.reaction,
+            "wound_modifier": self.wound_modifier,
+            "initiative_passes": self.initiative_passes,
+            "rolls": list(self.rolls),
+            "hits": self.hits,
+            "ones": self.ones,
+            "glitch": self.glitch,
+            "critical_glitch": self.critical_glitch,
+            "score": self.score,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "InitiativeEntry":
+        return cls(
+            actor_id=data["actor_id"],
+            character_name=data["character_name"],
+            initiative_attribute=data["initiative_attribute"],
+            edge=data["edge"],
+            reaction=data["reaction"],
+            wound_modifier=data["wound_modifier"],
+            initiative_passes=data["initiative_passes"],
+            rolls=tuple(data.get("rolls", ())),
+            hits=data["hits"],
+            ones=data["ones"],
+            glitch=data["glitch"],
+            critical_glitch=data["critical_glitch"],
+            score=data["score"],
+        )
+
+
+@dataclass
+class CombatTracker:
+    round_number: int
+    pass_number: int
+    action_index: int
+    entries: list[InitiativeEntry]
+    full_defense_actor_ids: set[str] = field(default_factory=set)
+
+    def entries_for_pass(self, pass_number: int | None = None) -> list[InitiativeEntry]:
+        selected_pass = self.pass_number if pass_number is None else pass_number
+        return [
+            entry
+            for entry in self.entries
+            if entry.initiative_passes >= selected_pass
+        ]
+
+    @property
+    def max_passes(self) -> int:
+        return max((entry.initiative_passes for entry in self.entries), default=0)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "round_number": self.round_number,
+            "pass_number": self.pass_number,
+            "action_index": self.action_index,
+            "entries": [entry.to_dict() for entry in self.entries],
+            "full_defense_actor_ids": sorted(self.full_defense_actor_ids),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "CombatTracker":
+        return cls(
+            round_number=data.get("round_number", 1),
+            pass_number=data.get("pass_number", 1),
+            action_index=data.get("action_index", 0),
+            entries=[
+                InitiativeEntry.from_dict(entry)
+                for entry in data.get("entries", [])
+            ],
+            full_defense_actor_ids=set(data.get("full_defense_actor_ids", [])),
+        )
+
+
+@dataclass
 class GameState:
     session_id: str
     scene_title: str
@@ -223,6 +318,7 @@ class GameState:
     npcs: list[Character] = field(default_factory=list)
     turn_number: int = 1
     clocks: dict[str, int] = field(default_factory=dict)
+    combat: CombatTracker | None = None
     log: list[LogEntry] = field(default_factory=list)
 
     def living_npcs(self) -> list[Character]:
@@ -241,6 +337,7 @@ class GameState:
             "npcs": [npc.to_dict() for npc in self.npcs],
             "turn_number": self.turn_number,
             "clocks": self.clocks,
+            "combat": self.combat.to_dict() if self.combat else None,
             "log": [entry.to_dict() for entry in self.log],
         }
 
@@ -255,5 +352,6 @@ class GameState:
             npcs=[Character.from_dict(npc) for npc in data.get("npcs", [])],
             turn_number=data.get("turn_number", 1),
             clocks=dict(data.get("clocks", {})),
+            combat=CombatTracker.from_dict(data["combat"]) if data.get("combat") else None,
             log=[LogEntry.from_dict(entry) for entry in data.get("log", [])],
         )

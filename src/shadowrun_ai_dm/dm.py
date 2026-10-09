@@ -74,11 +74,12 @@ class OfflineDungeonMaster:
     ) -> str:
         attack = outcome.attack_roll
         defense = outcome.defense_roll
+        defense_label = "full defense" if outcome.full_defense else "defense"
         base = (
             f"{outcome.attacker_name} fires {outcome.weapon.name}: "
             f"{outcome.attack_pool} dice -> {attack.hits} hits "
             f"({attack.status_text}; rolls: {attack.roll_text}). "
-            f"{outcome.defender_name} defends with {outcome.defense_pool} dice -> "
+            f"{outcome.defender_name} uses {defense_label} with {outcome.defense_pool} dice -> "
             f"{defense.hits} hits ({defense.status_text}; rolls: {defense.roll_text})."
         )
 

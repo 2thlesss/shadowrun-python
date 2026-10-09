@@ -4,7 +4,18 @@ from dataclasses import dataclass
 from random import Random
 
 from .dice import DiceResult, DiceRng, roll_d6_pool
-from .models import ArmorKind, Character, DamageTrack, Weapon
+from .models import (
+    ArmorKind,
+    Character,
+    CombatTracker,
+    DamageTrack,
+    GameState,
+    InitiativeEntry,
+    Weapon,
+)
+
+PLAYER_ACTOR_ID = "player"
+NPC_ACTOR_PREFIX = "npc:"
 
 
 @dataclass(frozen=True)
@@ -38,6 +49,7 @@ class RangedAttackResult:
     weapon: Weapon
     attack_pool: int
     defense_pool: int
+    full_defense: bool
     attack_roll: DiceResult
     defense_roll: DiceResult
     net_hits: int
@@ -108,6 +120,175 @@ def start_combat_turn(
     return CombatTurn(initiative_rolls=sorted_rolls, passes=passes)
 
 
+def start_combat_tracker(
+    state: GameState,
+    rng: DiceRng | None = None,
+    round_number: int = 1,
+) -> CombatTracker:
+    roller = rng or Random()
+    entries = [
+        initiative_entry_from_roll(PLAYER_ACTOR_ID, roll_initiative(state.player, roller))
+    ]
+    entries.extend(
+        initiative_entry_from_roll(npc_actor_id(npc), roll_initiative(npc, roller))
+        for npc in state.living_npcs()
+    )
+    entries = [
+        entry
+        for entry in sorted(
+            entries,
+            key=lambda entry: (
+                entry.score,
+                entry.edge,
+                entry.initiative_attribute,
+                entry.reaction,
+            ),
+            reverse=True,
+        )
+        if entry.score > 0
+    ]
+    tracker = CombatTracker(
+        round_number=round_number,
+        pass_number=1,
+        action_index=0,
+        entries=entries,
+        full_defense_actor_ids=set(),
+    )
+    normalize_tracker_position(state, tracker)
+    return tracker
+
+
+def initiative_entry_from_roll(actor_id: str, roll: InitiativeRoll) -> InitiativeEntry:
+    return InitiativeEntry(
+        actor_id=actor_id,
+        character_name=roll.character_name,
+        initiative_attribute=roll.initiative_attribute,
+        edge=roll.edge,
+        reaction=roll.reaction,
+        wound_modifier=roll.wound_modifier,
+        initiative_passes=roll.initiative_passes,
+        rolls=roll.roll.rolls,
+        hits=roll.roll.hits,
+        ones=roll.roll.ones,
+        glitch=roll.roll.glitch,
+        critical_glitch=roll.roll.critical_glitch,
+        score=roll.score,
+    )
+
+
+def combat_turn_from_tracker(tracker: CombatTracker) -> CombatTurn:
+    rolls = tuple(initiative_roll_from_entry(entry) for entry in tracker.entries)
+    max_passes = max((entry.initiative_passes for entry in tracker.entries), default=0)
+    passes = tuple(
+        InitiativePass(
+            number=pass_number,
+            acting_character_names=tuple(
+                entry.character_name
+                for entry in tracker.entries
+                if entry.initiative_passes >= pass_number
+            ),
+        )
+        for pass_number in range(1, max_passes + 1)
+    )
+    return CombatTurn(initiative_rolls=rolls, passes=passes)
+
+
+def initiative_roll_from_entry(entry: InitiativeEntry) -> InitiativeRoll:
+    roll = DiceResult(
+        pool_size=entry.initiative_attribute,
+        rolls=entry.rolls,
+        hits=entry.hits,
+        ones=entry.ones,
+        glitch=entry.glitch,
+        critical_glitch=entry.critical_glitch,
+    )
+    return InitiativeRoll(
+        character_name=entry.character_name,
+        initiative_attribute=entry.initiative_attribute,
+        edge=entry.edge,
+        reaction=entry.reaction,
+        wound_modifier=entry.wound_modifier,
+        initiative_passes=entry.initiative_passes,
+        roll=roll,
+        score=entry.score,
+    )
+
+
+def current_tracker_entry(state: GameState) -> InitiativeEntry | None:
+    if state.combat is None:
+        return None
+    entry = normalize_tracker_position(state, state.combat)
+    if entry is not None:
+        clear_full_defense(state, entry.actor_id)
+    return entry
+
+
+def normalize_tracker_position(
+    state: GameState,
+    tracker: CombatTracker,
+) -> InitiativeEntry | None:
+    while tracker.pass_number <= tracker.max_passes:
+        pass_entries = tracker.entries_for_pass()
+        while tracker.action_index < len(pass_entries):
+            entry = pass_entries[tracker.action_index]
+            if combatant_is_active(state, entry.actor_id):
+                return entry
+            tracker.action_index += 1
+
+        tracker.pass_number += 1
+        tracker.action_index = 0
+
+    return None
+
+
+def advance_tracker(state: GameState) -> InitiativeEntry | None:
+    if state.combat is None:
+        return None
+    state.combat.action_index += 1
+    entry = normalize_tracker_position(state, state.combat)
+    if entry is not None:
+        clear_full_defense(state, entry.actor_id)
+    return entry
+
+
+def set_full_defense(state: GameState, actor_id: str) -> None:
+    if state.combat is None:
+        return
+    state.combat.full_defense_actor_ids.add(actor_id)
+
+
+def clear_full_defense(state: GameState, actor_id: str) -> None:
+    if state.combat is None:
+        return
+    state.combat.full_defense_actor_ids.discard(actor_id)
+
+
+def is_full_defense_active(state: GameState, actor_id: str) -> bool:
+    if state.combat is None:
+        return False
+    return actor_id in state.combat.full_defense_actor_ids
+
+
+def combatant_for_actor_id(state: GameState, actor_id: str) -> Character | None:
+    if actor_id == PLAYER_ACTOR_ID:
+        return state.player
+    if actor_id.startswith(NPC_ACTOR_PREFIX):
+        npc_name = actor_id.removeprefix(NPC_ACTOR_PREFIX)
+        for npc in state.npcs:
+            if npc.name == npc_name:
+                return npc
+    return None
+
+
+def combatant_is_active(state: GameState, actor_id: str) -> bool:
+    combatant = combatant_for_actor_id(state, actor_id)
+    return combatant is not None and not combatant.is_down
+
+
+def npc_actor_id(npc: Character) -> str:
+    return f"{NPC_ACTOR_PREFIX}{npc.name}"
+
+
 def resolve_ranged_attack(
     attacker: Character,
     defender: Character,
@@ -161,6 +342,7 @@ def resolve_ranged_attack(
         weapon=selected_weapon,
         attack_pool=attack_pool,
         defense_pool=defense_pool,
+        full_defense=full_defense,
         attack_roll=attack_roll,
         defense_roll=defense_roll,
         net_hits=max(0, net_hits),

@@ -1,11 +1,18 @@
 import unittest
 
 from shadowrun_ai_dm.combat import (
+    PLAYER_ACTOR_ID,
+    advance_tracker,
+    current_tracker_entry,
     final_damage_track,
+    is_full_defense_active,
     modified_armor_rating,
+    npc_actor_id,
     resolve_ranged_attack,
     roll_initiative,
+    start_combat_tracker,
     start_combat_turn,
+    set_full_defense,
 )
 from shadowrun_ai_dm.data import build_default_state
 
@@ -90,6 +97,65 @@ class CombatTests(unittest.TestCase):
         self.assertEqual(result.damage_boxes, 0)
         self.assertEqual(defender.physical_damage, 0)
         self.assertEqual(defender.stun_damage, 0)
+
+    def test_full_defense_adds_dodge_to_ranged_defense(self):
+        state = build_default_state()
+        defender = state.npcs[0]
+        rng = SequenceRng(
+            [
+                5, 2, 2, 1, 2, 3, 4, 2, 1,
+                5, 2, 3, 4, 4, 4,
+            ]
+        )
+
+        result = resolve_ranged_attack(
+            state.player,
+            defender,
+            full_defense=True,
+            rng=rng,
+        )
+
+        self.assertTrue(result.full_defense)
+        self.assertEqual(result.defense_pool, 5)
+
+    def test_full_defense_status_is_tracked(self):
+        state = build_default_state()
+        state.combat = start_combat_tracker(state)
+
+        set_full_defense(state, PLAYER_ACTOR_ID)
+
+        self.assertTrue(is_full_defense_active(state, PLAYER_ACTOR_ID))
+
+    def test_tracked_combat_advances_current_actor(self):
+        state = build_default_state()
+        rng = SequenceRng(
+            [
+                5, 6, 2, 2, 3, 4, 1, 2, 3,
+                5, 2, 2, 3, 4, 1,
+            ]
+        )
+        state.combat = start_combat_tracker(state, rng)
+
+        first = current_tracker_entry(state)
+        second = advance_tracker(state)
+
+        self.assertEqual(first.actor_id, PLAYER_ACTOR_ID)
+        self.assertEqual(second.actor_id, npc_actor_id(state.npcs[0]))
+
+    def test_tracked_combat_skips_down_combatants(self):
+        state = build_default_state()
+        rng = SequenceRng(
+            [
+                5, 6, 2, 2, 3, 4, 1, 2, 3,
+                5, 2, 2, 3, 4, 1,
+            ]
+        )
+        state.combat = start_combat_tracker(state, rng)
+        state.npcs[0].apply_damage(99, "physical")
+
+        advance_tracker(state)
+
+        self.assertIsNone(current_tracker_entry(state))
 
 
 if __name__ == "__main__":

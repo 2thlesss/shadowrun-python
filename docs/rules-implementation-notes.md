@@ -17,8 +17,10 @@ Do not paste rulebook prose here. Keep notes short and mechanical: formulas, fie
 
 - Initiative score is Reaction + Intuition plus hits from an initiative test, then adjusted by wound modifiers.
 - Initiative ordering breaks score ties with Edge, then Initiative, then Reaction when a strict order is needed.
+- The active combat tracker stores combat turn, pass, action index, and initiative entries so turn order survives save/load.
+- A completed combat turn is rerolled when `cont` is used again.
 - Basic ranged attacks use Agility + weapon skill against Reaction.
-- Full defense can add Dodge to ranged defense, though the CLI does not expose that toggle yet.
+- Full defense can spend Kestrel's current tracked action and adds Dodge to later ranged defense tests while active.
 - Net hits increase weapon damage value after a successful attack.
 - Armor penetration modifies the relevant armor rating, with armor floored at 0.
 - Physical damage converts to Stun when the modified physical damage value does not exceed modified armor.

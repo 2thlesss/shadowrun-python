@@ -4,7 +4,18 @@ import argparse
 from pathlib import Path
 from typing import Protocol
 
-from .combat import resolve_ranged_attack, start_combat_turn
+from .combat import (
+    PLAYER_ACTOR_ID,
+    advance_tracker,
+    combat_turn_from_tracker,
+    combatant_for_actor_id,
+    current_tracker_entry,
+    is_full_defense_active,
+    npc_actor_id,
+    resolve_ranged_attack,
+    set_full_defense,
+    start_combat_tracker,
+)
 from .data import build_default_state
 from .dice import roll_d6_pool
 from .dm import OfflineDungeonMaster
@@ -30,6 +41,9 @@ COMMAND_ALIASES = {
     "tk": "talk",
     "atk": "shoot",
     "fire": "shoot",
+    "def": "defend",
+    "fd": "defend",
+    "d": "defend",
     "r": "rest",
     "sv": "save",
     "q": "quit",
@@ -38,6 +52,8 @@ COMMAND_ALIASES = {
     "c": "continue",
     "wait": "continue",
     "advance": "continue",
+    "order": "turn",
+    "who": "turn",
 }
 
 
@@ -160,15 +176,22 @@ def handle_command(
     if lowered == "sheet":
         return character_sheet(state)
     if lowered == "initiative":
-        return handle_initiative(state, dm, command, save_path)
+        return handle_initiative(state, dm, normalized, save_path)
+    if lowered == "turn":
+        return combat_status_text(state)
     if lowered == "continue":
         return handle_continue(state, dm, normalized, save_path)
+    if lowered == "defend":
+        return handle_defend(state, normalized, save_path)
     if lowered == "save":
         save_game(state, save_path)
         return f"Saved to {save_path}."
     if lowered == "rest":
+        blocker = player_action_blocker(state)
+        if blocker:
+            return blocker
         state.player.heal(1, "stun")
-        state.add_log("player", command)
+        state.add_log("player", normalized)
         save_game(state, save_path)
         return "You take a breath, check your gear, and clear one box of stun damage."
     if lowered.startswith("roll "):
@@ -223,6 +246,10 @@ def handle_simple_action(
     command: str,
     save_path: Path,
 ) -> str:
+    blocker = player_action_blocker(state)
+    if blocker:
+        return blocker
+
     table = {
         "perceive": ("Read the alley", "Intuition", "Perception", 2),
         "sneak": ("Slip past the lookout", "Agility", "Infiltration", 2),
@@ -249,15 +276,31 @@ def handle_shoot(
     command: str,
     save_path: Path,
 ) -> str:
+    blocker = player_action_blocker(state)
+    if blocker:
+        return blocker
+
     targets = state.living_npcs()
     if not targets:
         return "There is no active target in the scene."
 
     target = targets[0]
-    outcome = resolve_ranged_attack(state.player, target)
+    outcome = resolve_ranged_attack(
+        state.player,
+        target,
+        full_defense=is_full_defense_active(state, npc_actor_id(target)),
+    )
     narration = dm.narrate_ranged_attack(outcome, state)
     if target.is_down:
         narration += f"\n{target.name} drops out of the fight."
+        if not state.living_npcs():
+            state.combat = None
+        elif state.combat is not None:
+            advance_tracker(state)
+            narration = append_next_actor(narration, state)
+    elif state.combat is not None:
+        advance_tracker(state)
+        narration = append_next_actor(narration, state)
 
     tick_clock(state, "buyer_arrives")
     state.turn_number += 1
@@ -277,14 +320,15 @@ def handle_initiative(
     command: str,
     save_path: Path,
 ) -> str:
-    turn = start_combat_turn([state.player, *state.living_npcs()])
+    state.combat = start_combat_tracker(state)
+    turn = combat_turn_from_tracker(state.combat)
     state.add_log("player", command)
     state.add_log(
         "initiative",
         ", ".join(f"{roll.character_name} {roll.score}" for roll in turn.initiative_rolls),
     )
     save_game(state, save_path)
-    return dm.narrate_initiative(turn)
+    return append_next_actor(dm.narrate_initiative(turn), state)
 
 
 def handle_continue(
@@ -296,22 +340,56 @@ def handle_continue(
     if state.player.is_down:
         return "Kestrel is down. The scene cannot advance until she gets help."
 
-    actors = state.living_npcs()
-    if not actors:
+    if not state.living_npcs():
+        state.combat = None
         return "No active opposition is left in the scene."
 
-    actor = actors[0]
+    if state.combat is None:
+        return "No initiative order is active. Use 'init' to roll initiative first."
+
+    active_entry = current_tracker_entry(state)
+    if active_entry is None:
+        next_round = state.combat.round_number + 1
+        state.combat = start_combat_tracker(state, round_number=next_round)
+        turn = combat_turn_from_tracker(state.combat)
+        opening = f"Combat Turn {next_round} begins.\n{dm.narrate_initiative(turn)}"
+        state.add_log("player", command)
+        state.add_log(
+            "initiative",
+            ", ".join(f"{roll.character_name} {roll.score}" for roll in turn.initiative_rolls),
+        )
+        save_game(state, save_path)
+        return append_next_actor(opening, state)
+
+    if active_entry.actor_id == PLAYER_ACTOR_ID:
+        return "It's Kestrel's action. Choose a move like 'shoot', 'sneak', 'talk', or 'do <action>'."
+
+    actor = combatant_for_actor_id(state, active_entry.actor_id)
+    if actor is None or actor.is_down:
+        advance_tracker(state)
+        save_game(state, save_path)
+        return append_next_actor(f"{active_entry.character_name} can no longer act.", state)
+
     try:
-        outcome = resolve_ranged_attack(actor, state.player)
+        outcome = resolve_ranged_attack(
+            actor,
+            state.player,
+            full_defense=is_full_defense_active(state, PLAYER_ACTOR_ID),
+        )
     except ValueError:
         state.add_log("player", command)
         state.add_log("npc", f"{actor.name} has no usable ranged weapon")
+        advance_tracker(state)
         save_game(state, save_path)
-        return f"{actor.name} has no usable ranged weapon and hesitates."
+        return append_next_actor(f"{actor.name} has no usable ranged weapon and hesitates.", state)
 
     narration = dm.narrate_ranged_attack(outcome, state)
     if state.player.is_down:
         narration += "\nKestrel drops out of the fight."
+        state.combat = None
+    elif state.combat is not None:
+        advance_tracker(state)
+        narration = append_next_actor(narration, state)
 
     tick_clock(state, "buyer_arrives")
     state.turn_number += 1
@@ -325,6 +403,92 @@ def handle_continue(
     return append_clock_warning(state, narration)
 
 
+def handle_defend(
+    state: GameState,
+    command: str,
+    save_path: Path,
+) -> str:
+    if state.combat is None:
+        return "No initiative order is active. Use 'init' to roll initiative first."
+
+    blocker = player_action_blocker(state)
+    if blocker:
+        return blocker
+
+    set_full_defense(state, PLAYER_ACTOR_ID)
+    advance_tracker(state)
+    tick_clock(state, "buyer_arrives")
+    state.turn_number += 1
+    state.add_log("player", command)
+    state.add_log("defense", "Kestrel enters full defense")
+    save_game(state, save_path)
+
+    narration = (
+        "Kestrel gives up the attack window and goes on full defense, "
+        "ready to dodge, duck, and let the armor do its work."
+    )
+    return append_clock_warning(state, append_next_actor(narration, state))
+
+
+def combat_status_text(state: GameState) -> str:
+    if state.combat is None:
+        return "No initiative order is active. Use 'init' to start one."
+
+    active_entry = current_tracker_entry(state)
+    if active_entry is None:
+        return (
+            f"Combat Turn {state.combat.round_number} is complete.\n"
+            "Use 'cont' to start the next one."
+        )
+
+    lines = [
+        f"Combat Turn {state.combat.round_number}, Initiative Pass {state.combat.pass_number}.",
+    ]
+    lines.append(f"Current action: {active_entry.character_name}.")
+
+    pass_entries = state.combat.entries_for_pass()
+    if pass_entries:
+        order = ", ".join(entry.character_name for entry in pass_entries)
+        lines.append(f"Pass order: {order}.")
+    if state.combat.full_defense_actor_ids:
+        names = [
+            combatant_for_actor_id(state, actor_id).name
+            for actor_id in sorted(state.combat.full_defense_actor_ids)
+            if combatant_for_actor_id(state, actor_id) is not None
+        ]
+        if names:
+            lines.append(f"Full defense: {', '.join(names)}.")
+    return "\n".join(lines)
+
+
+def player_action_blocker(state: GameState) -> str | None:
+    if state.combat is None:
+        return None
+
+    active_entry = current_tracker_entry(state)
+    if active_entry is None:
+        return "This combat turn is complete. Use 'cont' to roll the next combat turn."
+    if active_entry.actor_id != PLAYER_ACTOR_ID:
+        return (
+            f"It's {active_entry.character_name}'s action. Use 'cont' to resolve it, "
+            "or 'turn' to check the order."
+        )
+    return None
+
+
+def append_next_actor(narration: str, state: GameState) -> str:
+    if state.combat is None:
+        return narration
+
+    active_entry = current_tracker_entry(state)
+    if active_entry is None:
+        return f"{narration}\nCombat turn complete. Use 'cont' to roll the next combat turn."
+    return (
+        f"{narration}\nNext action: {active_entry.character_name} "
+        f"(Combat Turn {state.combat.round_number}, Pass {state.combat.pass_number})."
+    )
+
+
 def handle_freeform_action(
     state: GameState,
     dm: DungeonMaster,
@@ -332,6 +496,10 @@ def handle_freeform_action(
     command: str,
     save_path: Path,
 ) -> str:
+    blocker = player_action_blocker(state)
+    if blocker:
+        return blocker
+
     if not action:
         return "Use: do something specific. Example: do check the clinic door for a maglock."
 
@@ -368,7 +536,9 @@ def help_text() -> str:
         "  look (l)              Describe the current scene.\n"
         "  sheet (sh)            Show your runner.\n"
         "  initiative (init)     Roll initiative for the current scene.\n"
+        "  turn (order/who)      Show the active combat turn and actor.\n"
         "  continue (cont/c)     Let the opposition act and advance the scene.\n"
+        "  defend (fd)           Spend Kestrel's action on full defense.\n"
         "  perceive (perc)       Roll Intuition + Perception.\n"
         "  sneak (sn)            Roll Agility + Infiltration.\n"
         "  talk (tk)             Roll Charisma + Negotiation.\n"
