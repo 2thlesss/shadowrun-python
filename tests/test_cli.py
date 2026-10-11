@@ -195,6 +195,49 @@ class CliTests(unittest.TestCase):
 
         self.assertIn("Combat Turn 1 is complete", response)
 
+    def test_status_aliases_show_wounds_outside_combat_without_saving(self):
+        state = build_default_state()
+        state.player.apply_damage(3, "physical")
+        state.player.apply_damage(6, "stun")
+        state.npcs[0].apply_damage(99, "physical")
+        before = state.to_dict()
+        dm = build_dm("offline", "unused", "http://localhost:11434/v1")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            save_path = Path(tmp) / "session.json"
+            for command in ("turn", "status", "st", "order", "who"):
+                response = handle_command(state, dm, command, save_path)
+                self.assertIn("No initiative order", response)
+                self.assertIn("Kestrel: physical 3/", response)
+                self.assertIn("stun 6/", response)
+                self.assertIn("Wound modifier -3", response)
+                self.assertIn("DOWN", response)
+                self.assertIn("Buyer arrives:", response)
+            self.assertFalse(save_path.exists())
+        self.assertEqual(state.to_dict(), before)
+
+    def test_status_skips_downed_actor_without_mutating_tracker(self):
+        state = build_default_state()
+        state.npcs[0].apply_damage(99, "physical")
+        state.combat = CombatTracker(
+            round_number=1,
+            pass_number=1,
+            action_index=0,
+            entries=[
+                initiative_entry("npc:Redline Lookout", "Redline Lookout", 12),
+                initiative_entry("player", "Kestrel", 10),
+            ],
+            full_defense_actor_ids={"player"},
+        )
+        before = state.to_dict()
+
+        response = combat_status_text(state)
+
+        self.assertIn("Current action: Kestrel", response)
+        self.assertIn("Pass order: Kestrel (10).", response)
+        self.assertIn("Redline Lookout: physical", response)
+        self.assertEqual(state.to_dict(), before)
+
     def test_continue_handles_no_living_npcs(self):
         state = build_default_state()
         state.npcs[0].apply_damage(99, "physical")

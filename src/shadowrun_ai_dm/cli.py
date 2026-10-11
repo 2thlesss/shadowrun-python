@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from copy import deepcopy
 from pathlib import Path
 from typing import Protocol
 
@@ -54,6 +55,8 @@ COMMAND_ALIASES = {
     "advance": "continue",
     "order": "turn",
     "who": "turn",
+    "status": "turn",
+    "st": "turn",
 }
 
 
@@ -431,6 +434,27 @@ def handle_defend(
 
 
 def combat_status_text(state: GameState) -> str:
+    # Finding the current actor normalizes the tracker and expires defense.
+    # Inspect a snapshot so a status command never changes play.
+    snapshot = deepcopy(state)
+    lines = [initiative_status_text(snapshot), "", "Condition monitors:"]
+    for character in [state.player, *state.npcs]:
+        condition = "DOWN" if character.is_down else "Active"
+        lines.append(
+            f"{character.name}: physical {character.physical_damage}/{character.physical_track}, "
+            f"stun {character.stun_damage}/{character.stun_track} | "
+            f"Wound modifier {character.wound_modifier} | {condition}"
+        )
+    if state.clocks:
+        lines.append("")
+        for name, remaining in sorted(state.clocks.items()):
+            label = name.replace("_", " ").capitalize()
+            progress = f"{remaining} ticks remaining" if remaining > 0 else "Complete"
+            lines.append(f"{label}: {progress}.")
+    return "\n".join(lines)
+
+
+def initiative_status_text(state: GameState) -> str:
     if state.combat is None:
         return "No initiative order is active. Use 'init' to start one."
 
@@ -448,7 +472,12 @@ def combat_status_text(state: GameState) -> str:
 
     pass_entries = state.combat.entries_for_pass()
     if pass_entries:
-        order = ", ".join(entry.character_name for entry in pass_entries)
+        order = ", ".join(
+            f"{entry.character_name} ({entry.score})"
+            for entry in pass_entries
+            if (actor := combatant_for_actor_id(state, entry.actor_id)) is not None
+            and not actor.is_down
+        )
         lines.append(f"Pass order: {order}.")
     if state.combat.full_defense_actor_ids:
         names = [
@@ -536,7 +565,7 @@ def help_text() -> str:
         "  look (l)              Describe the current scene.\n"
         "  sheet (sh)            Show your runner.\n"
         "  initiative (init)     Roll initiative for the current scene.\n"
-        "  turn (order/who)      Show the active combat turn and actor.\n"
+        "  turn (status/st)      Show order, injuries, wound penalties, and clocks.\n"
         "  continue (cont/c)     Let the opposition act and advance the scene.\n"
         "  defend (fd)           Spend Kestrel's action on full defense.\n"
         "  perceive (perc)       Roll Intuition + Perception.\n"

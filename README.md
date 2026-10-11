@@ -99,7 +99,7 @@ fd
 turn
 ```
 
-`init` rolls and saves the initiative order. `turn` shows the current actor. `shoot` works on Kestrel's action. `fd` spends Kestrel's action on full defense. `cont` resolves the current NPC action, or starts the next combat turn when the current one is complete.
+`init` rolls and saves the initiative order. `turn` (also `status` or `st`) shows the current actor, initiative scores, full defense, everyone's physical and stun damage, wound modifiers, and scene clocks. It also works outside combat and never spends an action. Downed characters remain visible in the condition monitors but are omitted from the active pass order. `shoot` works on Kestrel's action. `fd` spends Kestrel's action on full defense. `cont` resolves the current NPC action, or starts the next combat turn when the current one is complete.
 
 ## Next Build Steps
 
