@@ -13,6 +13,7 @@ from shadowrun_ai_dm.combat import (
     start_combat_tracker,
     start_combat_turn,
     set_full_defense,
+    spend_action,
 )
 from shadowrun_ai_dm.data import build_default_state
 
@@ -26,6 +27,25 @@ class SequenceRng:
 
 
 class CombatTests(unittest.TestCase):
+    def test_action_budget_resets_between_passes(self):
+        state = build_default_state()
+        state.npcs = []
+        state.player.initiative_passes = 2
+        state.combat = start_combat_tracker(state)
+        spend_action(state, "free")
+        spend_action(state, "simple")
+        with self.assertRaises(ValueError):
+            spend_action(state, "complex")
+        self.assertEqual(state.combat.simple_actions_remaining, 1)
+        spend_action(state, "simple")
+        self.assertEqual(state.combat.pass_number, 2)
+        self.assertEqual(state.combat.simple_actions_remaining, 2)
+        self.assertEqual(state.combat.free_actions_remaining, 1)
+        spend_action(state, "complex")
+        self.assertIsNone(current_tracker_entry(state))
+        with self.assertRaises(ValueError):
+            spend_action(state, "simple")
+
     def test_initiative_score_adds_hits_to_attribute(self):
         state = build_default_state()
         rng = SequenceRng([5, 6, 2, 2, 3, 4, 1, 2, 3])

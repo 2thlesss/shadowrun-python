@@ -3,7 +3,7 @@ from __future__ import annotations
 from uuid import uuid4
 
 from .gear import ARES_PREDATOR_IV, ARMOR_CLOTHING, ARMOR_JACKET, COLT_AMERICA_L36
-from .models import Character, GameState
+from .models import Ammunition, Character, GameState, InventoryItem
 
 
 def build_default_state() -> GameState:
@@ -26,9 +26,17 @@ def build_default_state() -> GameState:
             "Perception": 3,
             "Negotiation": 1,
             "Dodge": 3,
+            "First Aid": 2,
         },
         armor=ARMOR_JACKET,
         weapons=[ARES_PREDATOR_IV],
+        ammunition={ARES_PREDATOR_IV.id: Ammunition(15, [15, 15])},
+        inventory=[
+            InventoryItem("runner-clothes", "Runner clothes", "clothing", "outfit"),
+            InventoryItem("medkit-3", "Medkit", "medkit", rating=3, supplies=3),
+        ],
+        worn_item_ids={"runner-clothes"},
+        nuyen=500,
         edge=2,
         notes=["Prebuilt runner for the first prototype."],
     )
@@ -54,6 +62,9 @@ def build_default_state() -> GameState:
         },
         armor=ARMOR_CLOTHING,
         weapons=[COLT_AMERICA_L36],
+        ammunition={COLT_AMERICA_L36.id: Ammunition(11, [11])},
+        inventory=[InventoryItem("clinic-keycard", "Clinic keycard", "story")],
+        nuyen=40,
         edge=1,
         notes=["Nervous, loyal to the local gang, not eager to die."],
     )
@@ -66,4 +77,5 @@ def build_default_state() -> GameState:
         player=player,
         npcs=[ganger],
         clocks={"buyer_arrives": 2},
+        medical_conditions="bad",
     )

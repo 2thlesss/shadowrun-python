@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from random import Random
+from typing import Literal
 
 from .dice import DiceResult, DiceRng, roll_d6_pool
+from .ammunition import expend_round
 from .models import (
     ArmorKind,
     Character,
@@ -16,6 +18,27 @@ from .models import (
 
 PLAYER_ACTOR_ID = "player"
 NPC_ACTOR_PREFIX = "npc:"
+ActionKind = Literal["simple", "complex", "free"]
+
+
+def action_available(tracker: CombatTracker, kind: ActionKind) -> bool:
+    if kind == "free":
+        return tracker.free_actions_remaining > 0 or tracker.simple_actions_remaining > 0
+    return tracker.simple_actions_remaining >= (2 if kind == "complex" else 1)
+
+
+def spend_action(state: GameState, kind: ActionKind) -> None:
+    tracker = state.combat
+    if tracker is None:
+        return
+    if current_tracker_entry(state) is None or not action_available(tracker, kind):
+        raise ValueError(f"No {kind} action available")
+    if kind == "free" and tracker.free_actions_remaining:
+        tracker.free_actions_remaining -= 1
+    else:
+        tracker.simple_actions_remaining -= 2 if kind == "complex" else 1
+    if tracker.simple_actions_remaining == 0:
+        advance_tracker(state)
 
 
 @dataclass(frozen=True)
@@ -234,6 +257,7 @@ def normalize_tracker_position(
             if combatant_is_active(state, entry.actor_id):
                 return entry
             tracker.action_index += 1
+            tracker.reset_actions()
 
         tracker.pass_number += 1
         tracker.action_index = 0
@@ -245,6 +269,7 @@ def advance_tracker(state: GameState) -> InitiativeEntry | None:
     if state.combat is None:
         return None
     state.combat.action_index += 1
+    state.combat.reset_actions()
     entry = normalize_tracker_position(state, state.combat)
     if entry is not None:
         clear_full_defense(state, entry.actor_id)
@@ -303,6 +328,7 @@ def resolve_ranged_attack(
     selected_weapon = weapon or attacker.active_weapon()
     if selected_weapon is None:
         raise ValueError(f"{attacker.name} has no weapon for a ranged attack")
+    expend_round(attacker, selected_weapon)
 
     attack_pool = attacker.dice_pool("Agility", selected_weapon.skill, attacker_modifier)
     attack_roll = roll_d6_pool(attack_pool, roller)
@@ -377,9 +403,8 @@ def ranged_defense_pool(
 
 
 def armor_rating_for(character: Character, armor_kind: ArmorKind) -> int:
-    if character.armor is None:
-        return 0
-    return character.armor.rating_for(armor_kind)
+    natural = 1 if character.metatype == "Troll" else 0
+    return natural + (character.armor.rating_for(armor_kind) if character.armor else 0)
 
 
 def modified_armor_rating(armor_rating: int, armor_penetration: int) -> int:

@@ -83,6 +83,77 @@ class Armor:
 
 
 @dataclass
+class Ammunition:
+    loaded: int
+    spare_magazines: list[int] = field(default_factory=list)
+
+    @property
+    def reserve(self) -> int:
+        return sum(self.spare_magazines)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"loaded": self.loaded, "spare_magazines": list(self.spare_magazines)}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "Ammunition":
+        return cls(loaded=data["loaded"], spare_magazines=list(data.get("spare_magazines", [])))
+
+
+@dataclass
+class InventoryItem:
+    id: str
+    name: str
+    category: str = "gear"
+    slot: str | None = None
+    rating: int = 0
+    supplies: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id, "name": self.name, "category": self.category, "slot": self.slot,
+            "rating": self.rating, "supplies": self.supplies,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "InventoryItem":
+        return cls(
+            data["id"], data["name"], data.get("category", "gear"), data.get("slot"),
+            data.get("rating", 0), data.get("supplies", 0),
+        )
+
+
+@dataclass
+class Wound:
+    track: DamageTrack
+    boxes: int
+    age_seconds: int | None = 0
+    first_aid_attempted: bool = False
+    magically_healed: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return dict(vars(self))
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "Wound":
+        return cls(**data)
+
+
+@dataclass
+class Contact:
+    name: str
+    role: str
+    connection: int
+    loyalty: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return dict(vars(self))
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "Contact":
+        return cls(**data)
+
+
+@dataclass
 class Character:
     name: str
     role: str
@@ -98,6 +169,23 @@ class Character:
     weapons: list[Weapon] = field(default_factory=list)
     active_weapon_id: str | None = None
     notes: list[str] = field(default_factory=list)
+    ammunition: dict[str, Ammunition] = field(default_factory=dict)
+    inventory: list[InventoryItem] = field(default_factory=list)
+    carried_armor: list[Armor] = field(default_factory=list)
+    worn_item_ids: set[str] = field(default_factory=set)
+    nuyen: int = 0
+    wounds: list[Wound] = field(default_factory=list)
+    recovery_hours: int = 0
+    metatype: str = "Human"
+    essence: float = 6.0
+    native_language: str = "English"
+    knowledge_skills: dict[str, int] = field(default_factory=dict)
+    knowledge_categories: dict[str, str] = field(default_factory=dict)
+    languages: dict[str, int] = field(default_factory=dict)
+    contacts: list[Contact] = field(default_factory=list)
+    lifestyle: str = "Street"
+    metatype_traits: list[str] = field(default_factory=list)
+    creation_bp_spent: int | None = None
 
     def __post_init__(self) -> None:
         if self.physical_track is None:
@@ -106,6 +194,14 @@ class Character:
             self.stun_track = 8 + ((self.attribute("Willpower") + 1) // 2)
         if self.active_weapon_id is None and self.weapons:
             self.active_weapon_id = self.weapons[0].id
+        for weapon in self.weapons:
+            if weapon.ammo_capacity is not None:
+                # Legacy saves receive a loaded magazine, but no invented reserves.
+                self.ammunition.setdefault(weapon.id, Ammunition(weapon.ammo_capacity))
+                ammo = self.ammunition[weapon.id]
+                counts = [ammo.loaded, *ammo.spare_magazines]
+                if any(type(count) is not int or not 0 <= count <= weapon.ammo_capacity for count in counts):
+                    raise ValueError(f"Invalid ammunition count for {weapon.name}")
 
     def attribute(self, name: str) -> int:
         return self.attributes.get(name.title(), 0)
@@ -141,19 +237,48 @@ class Character:
         if amount < 0:
             raise ValueError("damage cannot be negative")
 
+        self.sync_wounds()
+        before = self.physical_damage if track == "physical" else self.stun_damage
         if track == "physical":
             self.physical_damage = min(self.physical_track, self.physical_damage + amount)
         else:
             self.stun_damage = min(self.stun_track, self.stun_damage + amount)
+        after = self.physical_damage if track == "physical" else self.stun_damage
+        if after > before:
+            self.wounds.append(Wound(track, after - before))
+            self.recovery_hours = 0
+
+    def sync_wounds(self) -> None:
+        # Old saves and direct condition edits may have no injury history.
+        for track, damage in (("physical", self.physical_damage), ("stun", self.stun_damage)):
+            recorded = sum(wound.boxes for wound in self.wounds if wound.track == track)
+            if recorded < damage:
+                self.wounds.append(Wound(track, damage - recorded, age_seconds=None))
+            elif recorded > damage:
+                excess = recorded - damage
+                for wound in self.wounds:
+                    if wound.track == track:
+                        removed = min(excess, wound.boxes)
+                        wound.boxes -= removed
+                        excess -= removed
+        self.wounds = [wound for wound in self.wounds if wound.boxes > 0]
 
     def heal(self, amount: int, track: DamageTrack = "stun") -> None:
         if amount < 0:
             raise ValueError("healing cannot be negative")
 
+        self.sync_wounds()
+        remaining = amount
+        for wound in self.wounds:
+            if wound.track == track:
+                healed = min(remaining, wound.boxes)
+                wound.boxes -= healed
+                remaining -= healed
         if track == "physical":
             self.physical_damage = max(0, self.physical_damage - amount)
         else:
             self.stun_damage = max(0, self.stun_damage - amount)
+        self.wounds = [wound for wound in self.wounds if wound.boxes > 0]
 
     @property
     def is_down(self) -> bool:
@@ -175,6 +300,23 @@ class Character:
             "weapons": [weapon.to_dict() for weapon in self.weapons],
             "active_weapon_id": self.active_weapon_id,
             "notes": self.notes,
+            "ammunition": {key: ammo.to_dict() for key, ammo in self.ammunition.items()},
+            "inventory": [item.to_dict() for item in self.inventory],
+            "carried_armor": [armor.to_dict() for armor in self.carried_armor],
+            "worn_item_ids": sorted(self.worn_item_ids),
+            "nuyen": self.nuyen,
+            "wounds": [wound.to_dict() for wound in self.wounds],
+            "recovery_hours": self.recovery_hours,
+            "metatype": self.metatype,
+            "essence": self.essence,
+            "native_language": self.native_language,
+            "knowledge_skills": dict(self.knowledge_skills),
+            "knowledge_categories": dict(self.knowledge_categories),
+            "languages": dict(self.languages),
+            "contacts": [contact.to_dict() for contact in self.contacts],
+            "lifestyle": self.lifestyle,
+            "metatype_traits": list(self.metatype_traits),
+            "creation_bp_spent": self.creation_bp_spent,
         }
 
     @classmethod
@@ -194,6 +336,26 @@ class Character:
             weapons=[Weapon.from_dict(weapon) for weapon in data.get("weapons", [])],
             active_weapon_id=data.get("active_weapon_id"),
             notes=list(data.get("notes", [])),
+            ammunition={
+                key: Ammunition.from_dict(ammo)
+                for key, ammo in data.get("ammunition", {}).items()
+            },
+            inventory=[InventoryItem.from_dict(item) for item in data.get("inventory", [])],
+            carried_armor=[Armor.from_dict(armor) for armor in data.get("carried_armor", [])],
+            worn_item_ids=set(data.get("worn_item_ids", [])),
+            nuyen=data.get("nuyen", 0),
+            wounds=[Wound.from_dict(wound) for wound in data.get("wounds", [])],
+            recovery_hours=data.get("recovery_hours", 0),
+            metatype=data.get("metatype", "Human"),
+            essence=data.get("essence", 6.0),
+            native_language=data.get("native_language", "English"),
+            knowledge_skills=dict(data.get("knowledge_skills", {})),
+            knowledge_categories=dict(data.get("knowledge_categories", {})),
+            languages=dict(data.get("languages", {})),
+            contacts=[Contact.from_dict(contact) for contact in data.get("contacts", [])],
+            lifestyle=data.get("lifestyle", "Street"),
+            metatype_traits=list(data.get("metatype_traits", [])),
+            creation_bp_spent=data.get("creation_bp_spent"),
         )
 
 
@@ -272,6 +434,14 @@ class CombatTracker:
     action_index: int
     entries: list[InitiativeEntry]
     full_defense_actor_ids: set[str] = field(default_factory=set)
+    simple_actions_remaining: int = 2
+    free_actions_remaining: int = 1
+    shots_fired: int = 0
+
+    def reset_actions(self) -> None:
+        self.simple_actions_remaining = 2
+        self.free_actions_remaining = 1
+        self.shots_fired = 0
 
     def entries_for_pass(self, pass_number: int | None = None) -> list[InitiativeEntry]:
         selected_pass = self.pass_number if pass_number is None else pass_number
@@ -292,6 +462,9 @@ class CombatTracker:
             "action_index": self.action_index,
             "entries": [entry.to_dict() for entry in self.entries],
             "full_defense_actor_ids": sorted(self.full_defense_actor_ids),
+            "simple_actions_remaining": self.simple_actions_remaining,
+            "free_actions_remaining": self.free_actions_remaining,
+            "shots_fired": self.shots_fired,
         }
 
     @classmethod
@@ -305,6 +478,9 @@ class CombatTracker:
                 for entry in data.get("entries", [])
             ],
             full_defense_actor_ids=set(data.get("full_defense_actor_ids", [])),
+            simple_actions_remaining=data.get("simple_actions_remaining", 2),
+            free_actions_remaining=data.get("free_actions_remaining", 1),
+            shots_fired=data.get("shots_fired", 0),
         )
 
 
@@ -320,12 +496,25 @@ class GameState:
     clocks: dict[str, int] = field(default_factory=dict)
     combat: CombatTracker | None = None
     log: list[LogEntry] = field(default_factory=list)
+    elapsed_seconds: int = 0
+    medical_conditions: str = "poor"
 
     def living_npcs(self) -> list[Character]:
         return [npc for npc in self.npcs if not npc.is_down]
 
     def add_log(self, kind: str, text: str) -> None:
+        if kind == "player" and text.partition(" ")[0].lower() not in {"rest", "sleep"}:
+            self.player.recovery_hours = 0
         self.log.append(LogEntry(kind=kind, text=text))
+
+    def advance_time(self, seconds: int) -> None:
+        if seconds < 0:
+            raise ValueError("Time cannot run backwards")
+        self.elapsed_seconds += seconds
+        for character in [self.player, *self.npcs]:
+            for wound in character.wounds:
+                if wound.age_seconds is not None:
+                    wound.age_seconds += seconds
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -339,6 +528,8 @@ class GameState:
             "clocks": self.clocks,
             "combat": self.combat.to_dict() if self.combat else None,
             "log": [entry.to_dict() for entry in self.log],
+            "elapsed_seconds": self.elapsed_seconds,
+            "medical_conditions": self.medical_conditions,
         }
 
     @classmethod
@@ -354,4 +545,6 @@ class GameState:
             clocks=dict(data.get("clocks", {})),
             combat=CombatTracker.from_dict(data["combat"]) if data.get("combat") else None,
             log=[LogEntry.from_dict(entry) for entry in data.get("log", [])],
+            elapsed_seconds=data.get("elapsed_seconds", 0),
+            medical_conditions=data.get("medical_conditions", "poor"),
         )

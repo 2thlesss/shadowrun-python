@@ -1,14 +1,128 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+from random import Random
 
 from shadowrun_ai_dm.cli import build_dm, combat_status_text, handle_command, normalize_command
 from shadowrun_ai_dm.data import build_default_state
 from shadowrun_ai_dm.models import CombatTracker, InitiativeEntry
 from shadowrun_ai_dm.ollama import OllamaDungeonMaster
+from shadowrun_ai_dm.combat import resolve_ranged_attack
+from shadowrun_ai_dm.state import load_game
 
 
 class CliTests(unittest.TestCase):
+    def tracked_state(self, player_first=True):
+        state = build_default_state()
+        entries = [
+            initiative_entry("player", "Kestrel", 12),
+            initiative_entry("npc:Redline Lookout", "Redline Lookout", 10),
+        ]
+        state.combat = CombatTracker(1, 1, 0, entries if player_first else entries[::-1])
+        return state
+
+    def test_two_shots_spend_two_actions_and_resume_after_save(self):
+        state = self.tracked_state()
+        dm = build_dm("offline", "unused", "http://localhost:11434/v1")
+        # Return a real miss so injuries cannot obscure the action-budget assertions.
+        miss = resolve_ranged_attack(state.player, state.npcs[0], attacker_modifier=-99, rng=Random(2))
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "shadowrun_ai_dm.cli.resolve_ranged_attack", return_value=miss
+        ) as attack:
+            path = Path(tmp) / "session.json"
+            response = handle_command(state, dm, "shoot", path)
+            self.assertIn("1 Simple", response)
+            self.assertEqual(state.combat.action_index, 0)
+            state = load_game(path)
+            self.assertEqual(state.combat.simple_actions_remaining, 1)
+            self.assertEqual(state.combat.shots_fired, 1)
+            before = state.to_dict()
+            for command in ("fd", "sneak", "talk", "init", "rest", "do shoot twice"):
+                handle_command(state, dm, command, path)
+                self.assertEqual(state.to_dict(), before, command)
+            handle_command(state, dm, "shoot", path)
+            self.assertEqual(attack.call_args.kwargs["attacker_modifier"], -1)
+            self.assertEqual(state.combat.action_index, 1)
+            self.assertEqual(state.combat.simple_actions_remaining, 2)
+            self.assertEqual(state.combat.shots_fired, 0)
+            handle_command(state, dm, "shoot", path)
+            self.assertEqual(attack.call_count, 2)
+
+    def test_npc_requires_two_continue_commands_to_finish_phase(self):
+        state = self.tracked_state(player_first=False)
+        dm = build_dm("offline", "unused", "http://localhost:11434/v1")
+        miss = resolve_ranged_attack(state.npcs[0], state.player, attacker_modifier=-99, rng=Random(2))
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "shadowrun_ai_dm.cli.resolve_ranged_attack", return_value=miss
+        ):
+            path = Path(tmp) / "session.json"
+            handle_command(state, dm, "cont", path)
+            self.assertEqual(state.combat.action_index, 0)
+            self.assertEqual(state.combat.simple_actions_remaining, 1)
+            handle_command(state, dm, "cont", path)
+            self.assertEqual(state.combat.action_index, 1)
+            self.assertEqual(state.combat.simple_actions_remaining, 2)
+
+    def test_free_speech_then_perception_then_end(self):
+        state = self.tracked_state()
+        dm = build_dm("offline", "unused", "http://localhost:11434/v1")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "session.json"
+            handle_command(state, dm, "say Watch the door!", path)
+            self.assertEqual(state.combat.free_actions_remaining, 0)
+            self.assertEqual(state.combat.simple_actions_remaining, 2)
+            handle_command(state, dm, "perc", path)
+            self.assertEqual(state.combat.simple_actions_remaining, 1)
+            handle_command(state, dm, "done", path)
+            self.assertEqual(state.combat.action_index, 1)
+            self.assertEqual(state.combat.free_actions_remaining, 1)
+
+    def test_additional_speech_uses_simple_action(self):
+        state = self.tracked_state()
+        dm = build_dm("offline", "unused", "http://localhost:11434/v1")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "session.json"
+            handle_command(state, dm, "say One", path)
+            handle_command(state, dm, "say Two", path)
+            self.assertEqual(state.combat.simple_actions_remaining, 1)
+            handle_command(state, dm, "say Three", path)
+            self.assertEqual(state.combat.action_index, 1)
+
+    def test_complex_skill_consumes_phase(self):
+        dm = build_dm("offline", "unused", "http://localhost:11434/v1")
+        for command in ("sneak", "talk", "fd"):
+            state = self.tracked_state()
+            with tempfile.TemporaryDirectory() as tmp:
+                handle_command(state, dm, command, Path(tmp) / "session.json")
+            self.assertEqual(state.combat.action_index, 1, command)
+
+    def test_unarmed_shot_and_empty_speech_do_not_spend_actions(self):
+        state = self.tracked_state()
+        state.player.weapons = []
+        dm = build_dm("offline", "unused", "http://localhost:11434/v1")
+        before = state.to_dict()
+        with tempfile.TemporaryDirectory() as tmp:
+            for command in ("shoot", "say", "st", "sh", "help"):
+                handle_command(state, dm, command, Path(tmp) / "session.json")
+                self.assertEqual(state.to_dict(), before)
+
+    def test_last_opponent_dropping_ends_combat_mid_phase(self):
+        state = self.tracked_state()
+        dm = build_dm("offline", "unused", "http://localhost:11434/v1")
+        result = resolve_ranged_attack(state.player, state.npcs[0], attacker_modifier=-99, rng=Random(2))
+
+        def drop_target(*args, **kwargs):
+            state.npcs[0].apply_damage(99, "physical")
+            return result
+
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "shadowrun_ai_dm.cli.resolve_ranged_attack", side_effect=drop_target
+        ):
+            response = handle_command(state, dm, "shoot", Path(tmp) / "session.json")
+        self.assertIsNone(state.combat)
+        self.assertIn("drops out of the fight", response)
+
     def test_normalizes_command_aliases(self):
         self.assertEqual(normalize_command("init"), "initiative")
         self.assertEqual(normalize_command("cont"), "continue")

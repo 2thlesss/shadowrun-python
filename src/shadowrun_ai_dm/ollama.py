@@ -7,6 +7,9 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from .ammunition import ammunition_text
+from .inventory import inventory_text
+from .healing import recovery_status
 from .combat import CombatTurn, RangedAttackResult
 from .dm import OfflineDungeonMaster
 from .models import Character, GameState
@@ -170,6 +173,7 @@ def state_summary(state: GameState) -> str:
             f"Player: {character_summary(state.player)}",
             f"NPCs: {npc_summary(state.npcs)}",
             f"Clocks: {state.clocks}",
+            recovery_status(state),
             f"Recent log: {recent_log(state)}",
         ]
     )
@@ -179,11 +183,16 @@ def character_summary(character: Character) -> str:
     armor = character.armor.name if character.armor else "no armor"
     weapon = character.active_weapon().name if character.active_weapon() else "no weapon"
     return (
-        f"{character.name}, {character.role}; "
+        f"{character.name}, {character.metatype}, {character.role}; "
+        f"Essence {character.essence}; native language {character.native_language}; "
+        f"knowledge {character.knowledge_skills}; languages {character.languages}; "
+        f"contacts (not present in scene): {[contact.to_dict() for contact in character.contacts]}; "
+        f"background notes {character.notes}; "
         f"physical {character.physical_damage}/{character.physical_track}, "
         f"stun {character.stun_damage}/{character.stun_track}; "
         f"wound modifier {character.wound_modifier}; "
-        f"armor {armor}; active weapon {weapon}"
+        f"armor {armor}; active weapon {weapon}; {ammunition_text(character)}\n"
+        f"{inventory_text(character)}"
     )
 
 
